@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+
+resources_dir="$(CDPATH= cd "$(dirname "$0")/../Resources" && pwd)"
+session_dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/framers-session.XXXXXXXX")"
+trap 'rm -rf "$session_dir"' 0
+trap 'exit 1' HUP INT TERM
+config_path="${HOME:?}/.config/framers/config.toml"
+previous_argument=""
+for argument do
+    if [ "$previous_argument" = config ]; then
+        config_path="$argument"
+        previous_argument=""
+    elif [ "$argument" = "--config" ]; then
+        previous_argument=config
+    fi
+done
+terminal_choice=platform_default
+if [ -r "$config_path" ]; then
+    terminal_choice="$(/usr/bin/awk -F= '
+        BEGIN { choice = "platform_default" }
+        /^[[:space:]]*terminal[[:space:]]*=/ {
+            value = $2
+            sub(/^[[:space:]]*"/, "", value)
+            sub(/".*$/, "", value)
+            choice = value
+            exit
+        }
+        END { print choice }
+    ' "$config_path")"
+fi
+
+if [ "$terminal_choice" = wezterm ]; then
+    if ! /usr/bin/open -a WezTerm --args start --always-new-process -- \
+        "$resources_dir/framers-session" "$session_dir" "$resources_dir/framers" "$@"; then
+        /usr/bin/osascript -e 'display alert "Unable to launch WezTerm" message "Install WezTerm or select Terminal in Framers settings."'
+        exit 1
+    fi
+else
+    /usr/bin/osascript - "$resources_dir/framers-session" "$session_dir" "$resources_dir/framers" "$@" <<'APPLESCRIPT'
+on run argv
+    set commandText to "exec " & quoted form of (item 1 of argv)
+    if (count of argv) > 1 then
+        repeat with argument in (rest of argv)
+            set commandText to commandText & " " & quoted form of (contents of argument)
+        end repeat
+    end if
+    tell application "Terminal"
+        activate
+        do script commandText
+    end tell
+end run
+APPLESCRIPT
+fi
+
+attempts=0
+while [ ! -f "$session_dir/pid" ]; do
+    if [ "$attempts" -ge 30 ]; then
+        printf '%s\n' "Timed out waiting for the terminal session to start." >&2
+        exit 1
+    fi
+    sleep 1
+    attempts=$((attempts + 1))
+done
+IFS= read -r session_pid < "$session_dir/pid"
+while [ ! -f "$session_dir/finished" ] && kill -0 "$session_pid" 2>/dev/null; do
+    sleep 1
+done

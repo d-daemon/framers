@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Framers
+Comment=Interactive shell in a terminal frame
+Exec=framers
+TryExec=framers
+Icon=framers
+Terminal=true
+Categories=System;TerminalEmulator;
