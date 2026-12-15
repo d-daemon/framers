@@ -82,29 +82,17 @@ pub enum ScrollBehavior {
     CommandHistory,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalChoice {
+    #[cfg_attr(not(target_os = "windows"), default)]
     PlatformDefault,
     #[serde(rename = "wezterm")]
     WezTerm,
     Cmd,
     #[serde(rename = "power_shell")]
+    #[cfg_attr(target_os = "windows", default)]
     PowerShell,
-}
-
-#[cfg(target_os = "windows")]
-impl Default for TerminalChoice {
-    fn default() -> Self {
-        Self::PowerShell
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-impl Default for TerminalChoice {
-    fn default() -> Self {
-        Self::PlatformDefault
-    }
 }
 
 impl TerminalChoice {
@@ -338,10 +326,12 @@ impl Preferences {
 pub fn default_path() -> Result<PathBuf> {
     directories::BaseDirs::new()
         .map(|dirs| {
-            dirs.home_dir()
-                .join(".config")
-                .join("framers")
-                .join("config.toml")
+            let config = dirs.home_dir().join(".config");
+            if cfg!(unix) {
+                config.join("shares").join("framers").join("config.toml")
+            } else {
+                config.join("framers").join("config.toml")
+            }
         })
         .context("could not determine home directory; use --config PATH")
 }
@@ -352,19 +342,26 @@ pub fn load(path: &Path) -> Result<Preferences> {
 
 pub fn load_default(path: &Path) -> Result<Preferences> {
     let legacy = directories::BaseDirs::new()
-        .map(|dirs| dirs.config_dir().join("framers").join("config.toml"))
+        .map(|dirs| {
+            [
+                dirs.home_dir().join(".config/framers/config.toml"),
+                dirs.config_dir().join("framers").join("config.toml"),
+            ]
+        })
         .context("could not determine user configuration directory; use --config PATH")?;
     load_with_fallback(path, &legacy)
 }
 
-fn load_with_fallback(path: &Path, legacy: &Path) -> Result<Preferences> {
+fn load_with_fallback(path: &Path, legacy_paths: &[PathBuf]) -> Result<Preferences> {
     if let Some(preferences) = load_optional(path)? {
         return Ok(preferences);
     }
-    if path != legacy
-        && let Some(preferences) = load_optional(legacy)?
-    {
-        return Ok(preferences);
+    for legacy in legacy_paths {
+        if path != legacy
+            && let Some(preferences) = load_optional(legacy)?
+        {
+            return Ok(preferences);
+        }
     }
     Ok(Preferences::default())
 }
@@ -502,15 +499,29 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("config.toml");
         let legacy = directory.path().join("legacy.toml");
+        let older = directory.path().join("older.toml");
         let old = Preferences {
             border: Border::Double,
             ..Preferences::default()
         };
+        save(&older, &old).unwrap();
+        assert_eq!(
+            load_with_fallback(&path, &[legacy.clone(), older.clone()]).unwrap(),
+            old
+        );
+        save(&legacy, &Preferences::default()).unwrap();
+        assert_eq!(
+            load_with_fallback(&path, &[legacy.clone(), older]).unwrap(),
+            Preferences::default()
+        );
         save(&legacy, &old).unwrap();
-        assert_eq!(load_with_fallback(&path, &legacy).unwrap(), old);
+        assert_eq!(
+            load_with_fallback(&path, std::slice::from_ref(&legacy)).unwrap(),
+            old
+        );
         save(&path, &Preferences::default()).unwrap();
         assert_eq!(
-            load_with_fallback(&path, &legacy).unwrap(),
+            load_with_fallback(&path, &[legacy]).unwrap(),
             Preferences::default()
         );
     }

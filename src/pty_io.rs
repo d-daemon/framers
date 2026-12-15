@@ -26,7 +26,12 @@ pub enum PtyUpdate {
 }
 
 impl PtyState {
-    pub fn start(reader: Box<dyn Read + Send>, rows: u16, cols: u16) -> Self {
+    pub fn start(
+        reader: Box<dyn Read + Send>,
+        rows: u16,
+        cols: u16,
+        mut writer: PtyWriter,
+    ) -> Self {
         let parser = Arc::new(Mutex::new(Parser::new(rows, cols, SCROLLBACK_LINES)));
         let (sender, notifications) = mpsc::sync_channel(2);
         let thread_parser = Arc::clone(&parser);
@@ -58,14 +63,19 @@ impl PtyState {
                                 }
                             }
                         }
-                        let previous_lines =
-                            cursor_position_sequences.normalize(&mut buffer[..count]);
+                        let actions = cursor_position_sequences.normalize(&mut buffer[..count]);
+                        let mut cursor_reports = Vec::new();
                         match thread_parser.lock() {
                             Ok(mut parser) => {
                                 let mut start = 0;
-                                for end in previous_lines {
+                                for (end, action) in actions {
                                     parser.process(&buffer[start..=end]);
-                                    parser.process(b"\r");
+                                    match action {
+                                        SequenceAction::PreviousLine => parser.process(b"\r"),
+                                        SequenceAction::CursorReport => {
+                                            cursor_reports.push(parser.screen().cursor_position());
+                                        }
+                                    }
                                     start = end + 1;
                                 }
                                 parser.process(&buffer[start..count]);
@@ -78,6 +88,20 @@ impl PtyState {
                                     )),
                                 );
                                 break;
+                            }
+                        }
+                        for (row, col) in cursor_reports {
+                            // ConPTY can wait for this response before the shell produces output.
+                            let response =
+                                format!("\x1b[{};{}R", u32::from(row) + 1, u32::from(col) + 1);
+                            if let Err(error) = writer.write_bytes(response.as_bytes()) {
+                                send_terminal_update(
+                                    &sender,
+                                    PtyUpdate::Error(format!(
+                                        "writing cursor position response: {error}"
+                                    )),
+                                );
+                                return;
                             }
                         }
                         coalesce_output(&sender);
@@ -251,6 +275,7 @@ enum SequenceState {
     Csi {
         position: bool,
         single: bool,
+        report: Option<u16>,
     },
     String {
         osc: bool,
@@ -260,11 +285,16 @@ enum SequenceState {
 #[derive(Default)]
 struct CursorPositionSequences(SequenceState);
 
+enum SequenceAction {
+    PreviousLine,
+    CursorReport,
+}
+
 impl CursorPositionSequences {
-    fn normalize(&mut self, data: &mut [u8]) -> Vec<usize> {
+    fn normalize(&mut self, data: &mut [u8]) -> Vec<(usize, SequenceAction)> {
         use SequenceState::{Csi, Escape, EscapeIntermediate, Ground, String};
 
-        let mut previous_lines = Vec::new();
+        let mut actions = Vec::new();
         for (index, byte) in data.iter_mut().enumerate() {
             self.0 = match (&self.0, *byte) {
                 (_, 0x1b) => Escape,
@@ -275,24 +305,58 @@ impl CursorPositionSequences {
                 (Escape, b'[') => Csi {
                     position: true,
                     single: true,
+                    report: Some(0),
                 },
                 (Escape, b']') => String { osc: true },
                 (Escape, b'P' | b'X' | b'^' | b'_') => String { osc: false },
                 (Escape | EscapeIntermediate, 0x20..=0x2f) => EscapeIntermediate,
                 (Escape, 0x00..=0x1f | 0x7f..=0xff) => Escape,
                 (EscapeIntermediate, 0x00..=0x1f | 0x7f..=0xff) => EscapeIntermediate,
-                (Csi { position, single }, 0x00..=0x1f | 0x7f..=0xff | b'0'..=b'9') => Csi {
+                (
+                    Csi {
+                        position,
+                        single,
+                        report,
+                    },
+                    digit @ b'0'..=b'9',
+                ) => Csi {
                     position: *position,
                     single: *single,
+                    report: report.and_then(|number| {
+                        number.checked_mul(10)?.checked_add(u16::from(digit - b'0'))
+                    }),
+                },
+                (
+                    Csi {
+                        position,
+                        single,
+                        report,
+                    },
+                    0x00..=0x1f | 0x7f..=0xff,
+                ) => Csi {
+                    position: *position,
+                    single: *single,
+                    report: *report,
                 },
                 (Csi { position, .. }, b';') => Csi {
                     position: *position,
                     single: false,
+                    report: None,
                 },
                 (Csi { .. }, 0x20..=0x3f) => Csi {
                     position: false,
                     single: false,
+                    report: None,
                 },
+                (
+                    Csi {
+                        report: Some(6), ..
+                    },
+                    b'n',
+                ) => {
+                    actions.push((index, SequenceAction::CursorReport));
+                    Ground
+                }
                 (Csi { position: true, .. }, b'f') => {
                     // HVP and CUP are equivalent; vt100 0.15 implements only CUP.
                     *byte = b'H';
@@ -302,18 +366,19 @@ impl CursorPositionSequences {
                     Csi {
                         position: true,
                         single: true,
+                        ..
                     },
                     b'F',
                 ) => {
                     // CNL's upward counterpart is CUU followed by carriage return.
                     *byte = b'A';
-                    previous_lines.push(index);
+                    actions.push((index, SequenceAction::PreviousLine));
                     Ground
                 }
                 (Ground | Escape | EscapeIntermediate | Csi { .. }, _) => Ground,
             };
         }
-        previous_lines
+        actions
     }
 }
 
@@ -331,22 +396,33 @@ fn send_terminal_update(sender: &SyncSender<PtyUpdate>, update: PtyUpdate) {
     let _ = sender.send(update);
 }
 
+#[derive(Clone)]
 pub struct PtyWriter {
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
 }
 
 impl PtyWriter {
     pub fn new(writer: Box<dyn Write + Send>) -> Self {
-        Self { writer }
+        Self {
+            writer: Arc::new(Mutex::new(writer)),
+        }
     }
 
     pub fn write_bytes(&mut self, data: &[u8]) -> io::Result<()> {
-        self.writer.write_all(data)?;
-        self.writer.flush()
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|error| io::Error::other(format!("PTY writer mutex was poisoned: {error}")))?;
+        writer.write_all(data)?;
+        writer.flush()
     }
 
     pub fn send_key(&mut self, key: KeyEvent) -> io::Result<()> {
-        send_key(&mut *self.writer, key)
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|error| io::Error::other(format!("PTY writer mutex was poisoned: {error}")))?;
+        send_key(&mut **writer, key)
     }
 }
 
@@ -522,6 +598,10 @@ mod tests {
         }
     }
 
+    fn sink_writer() -> PtyWriter {
+        PtyWriter::new(Box::new(io::sink()))
+    }
+
     #[test]
     fn encodes_control_c_and_modified_arrows() {
         assert_eq!(
@@ -621,11 +701,76 @@ mod tests {
     #[test]
     fn pty_state_feeds_fragmented_output_and_resizes() {
         use std::io::Cursor;
-        let state = PtyState::start(Box::new(Cursor::new("hel".as_bytes().to_vec())), 24, 80);
+        let state = PtyState::start(
+            Box::new(Cursor::new("hel".as_bytes().to_vec())),
+            24,
+            80,
+            sink_writer(),
+        );
         thread::sleep(Duration::from_millis(20));
         state.resize(10, 40).unwrap();
         let parser = state.lock().unwrap();
         assert_eq!(parser.screen().size(), (10, 40));
+    }
+
+    #[test]
+    fn pty_reader_answers_fragmented_cursor_queries_at_the_requested_positions() {
+        struct OneByteReader(std::io::Cursor<Vec<u8>>);
+        impl Read for OneByteReader {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                self.0.read(&mut buffer[..1])
+            }
+        }
+
+        let input = b"\x1b[?6n\x1b[16n\x1b[2;3H\x1b[6nX\x1b[6n";
+        for fragmented in [false, true] {
+            let output = Arc::new(Mutex::new(Vec::new()));
+            let writer = PtyWriter::new(Box::new(SharedWriter(Arc::clone(&output))));
+            let reader: Box<dyn Read + Send> = if fragmented {
+                Box::new(OneByteReader(std::io::Cursor::new(input.to_vec())))
+            } else {
+                Box::new(std::io::Cursor::new(input.to_vec()))
+            };
+            let state = PtyState::start(reader, 5, 20, writer);
+            while state.recv_update().unwrap() != PtyUpdate::Eof {}
+
+            assert_eq!(&*output.lock().unwrap(), b"\x1b[2;3R\x1b[2;4R");
+            assert_eq!(
+                state
+                    .lock()
+                    .unwrap()
+                    .screen()
+                    .cell(1, 2)
+                    .unwrap()
+                    .contents(),
+                "X"
+            );
+        }
+    }
+
+    #[test]
+    fn cursor_response_write_errors_are_reported() {
+        struct FailingWriter;
+        impl Write for FailingWriter {
+            fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+                Err(io::Error::other("write failed"))
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let state = PtyState::start(
+            Box::new(std::io::Cursor::new(b"\x1b[6n".to_vec())),
+            5,
+            20,
+            PtyWriter::new(Box::new(FailingWriter)),
+        );
+        assert_eq!(
+            state.recv_update().unwrap(),
+            PtyUpdate::Error("writing cursor position response: write failed".to_owned())
+        );
     }
 
     #[test]
@@ -639,7 +784,12 @@ mod tests {
 
         let bytes =
             b"\x1b[?1049h\x1b]2;status\x07\x1b[1;1fTOP\x1b[3;5fPANEL\x1b[5;1fBOTTOM".to_vec();
-        let state = PtyState::start(Box::new(OneByteReader(std::io::Cursor::new(bytes))), 5, 20);
+        let state = PtyState::start(
+            Box::new(OneByteReader(std::io::Cursor::new(bytes))),
+            5,
+            20,
+            sink_writer(),
+        );
         while state.recv_update().unwrap() != PtyUpdate::Eof {}
 
         let parser = state.lock().unwrap();
@@ -675,7 +825,12 @@ mod tests {
             \r- alpha 10%\x1b[K\n\r- beta 20%\x1b[K\n\r- gamma 30%\x1b[K\x1b[2F\
             \r- alpha 90%\x1b[K\n\r- beta 80%\x1b[K\n\r- gamma 70%\x1b[K\x1b[2F"
             .to_vec();
-        let state = PtyState::start(Box::new(OneByteReader(std::io::Cursor::new(bytes))), 8, 40);
+        let state = PtyState::start(
+            Box::new(OneByteReader(std::io::Cursor::new(bytes))),
+            8,
+            40,
+            sink_writer(),
+        );
         while state.recv_update().unwrap() != PtyUpdate::Eof {}
 
         let parser = state.lock().unwrap();
@@ -713,6 +868,7 @@ mod tests {
             )),
             4,
             20,
+            sink_writer(),
         );
         while state.recv_update().unwrap() != PtyUpdate::Eof {}
 
@@ -732,7 +888,7 @@ mod tests {
             b"\x1b]2;literal [2F\x07\x1b[2;3F\x1b[?2F\x1b[A\x1b[3A"
         );
         assert_eq!(offsets.len(), 2);
-        assert!(offsets.iter().all(|&offset| bytes[offset] == b'A'));
+        assert!(offsets.iter().all(|(offset, _)| bytes[*offset] == b'A'));
     }
 
     #[test]
@@ -774,7 +930,7 @@ mod tests {
             }
         }
 
-        let state = PtyState::start(Box::new(OutputThenError(false)), 24, 80);
+        let state = PtyState::start(Box::new(OutputThenError(false)), 24, 80, sink_writer());
 
         let first = state.recv_update().unwrap();
         let second = state.recv_update().unwrap();

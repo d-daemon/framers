@@ -1,9 +1,14 @@
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use framers::config::Config;
 use framers::shell;
+
+const SHELL_TEST_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[test]
 fn short_command_exits_successfully() {
@@ -16,8 +21,6 @@ fn short_command_exits_successfully() {
     let (shell_path, args) = (
         PathBuf::from("pwsh.exe"),
         vec![
-            OsString::from("-NoLogo"),
-            OsString::from("-NoProfile"),
             OsString::from("-Command"),
             OsString::from("Write-Output ok"),
         ],
@@ -27,21 +30,26 @@ fn short_command_exits_successfully() {
         PathBuf::from("/bin/sh"),
         vec![OsString::from("-c"), OsString::from("printf ok")],
     );
+    #[cfg(target_os = "windows")]
+    let no_profile = true;
+    #[cfg(not(target_os = "windows"))]
+    let no_profile = false;
 
     let config = Config {
         shell: shell_path,
         shell_overridden: false,
         shell_args: args,
-        no_profile: false,
+        no_profile,
         no_border: false,
         config_path: None,
     };
     let mut session = shell::spawn(&config, 80, 24).unwrap();
-    let mut output = String::new();
-    session.reader.read_to_string(&mut output).unwrap();
-    let status = session.child.wait().unwrap();
+    let mut output = PtyOutput::start(session.reader);
+    #[cfg(target_os = "windows")]
+    answer_initial_cursor_request(&mut output, &mut *session.writer, "ok");
+    let status = wait_for_child(&mut session.child, SHELL_TEST_TIMEOUT).unwrap();
     assert_eq!(status.exit_code(), 0);
-    assert!(output.contains("ok"));
+    assert!(output.wait_for("ok", SHELL_TEST_TIMEOUT).unwrap());
 }
 
 #[test]
@@ -58,8 +66,6 @@ fn pty_resize_updates_reported_dimensions() {
     let (shell_path, args) = (
         PathBuf::from("pwsh.exe"),
         vec![
-            OsString::from("-NoLogo"),
-            OsString::from("-NoProfile"),
             OsString::from("-Command"),
             OsString::from(
                 "$s = $Host.UI.RawUI.WindowSize; Write-Output \"$($s.Height) $($s.Width)\"; Read-Host | Out-Null; $s = $Host.UI.RawUI.WindowSize; Write-Output \"$($s.Height) $($s.Width)\"",
@@ -74,20 +80,28 @@ fn pty_resize_updates_reported_dimensions() {
             OsString::from("stty size; read ignored; stty size"),
         ],
     );
+    #[cfg(target_os = "windows")]
+    let no_profile = true;
+    #[cfg(not(target_os = "windows"))]
+    let no_profile = false;
 
     let config = Config {
         shell: shell_path,
         shell_overridden: false,
         shell_args: args,
-        no_profile: false,
+        no_profile,
         no_border: false,
         config_path: None,
     };
     let mut session = shell::spawn(&config, 80, 24).unwrap();
+    let reader = session.master.try_clone_reader().unwrap();
+    let mut output = PtyOutput::start(reader);
+    #[cfg(target_os = "windows")]
+    answer_initial_cursor_request(&mut output, &mut *session.writer, "24 80");
 
     let initial_size = session.master.get_size().unwrap();
     assert_eq!((initial_size.cols, initial_size.rows), (80, 24),);
-    assert!(pty_output_contains(&mut *session.reader, "24 80").unwrap());
+    assert!(output.wait_for("24 80", SHELL_TEST_TIMEOUT).unwrap());
 
     session.resize(73, 19).unwrap();
 
@@ -99,30 +113,246 @@ fn pty_resize_updates_reported_dimensions() {
     session.writer.write_all(b"\n").unwrap();
     session.writer.flush().unwrap();
     assert!(
-        pty_output_contains(&mut *session.reader, "19 73").unwrap(),
+        output.wait_for("19 73", SHELL_TEST_TIMEOUT).unwrap(),
         "child shell did not report resized PTY dimensions"
     );
-    assert_eq!(session.child.wait().unwrap().exit_code(), 0);
+    assert_eq!(
+        wait_for_child(&mut session.child, SHELL_TEST_TIMEOUT)
+            .unwrap()
+            .exit_code(),
+        0
+    );
 }
 
-fn pty_output_contains(reader: &mut dyn Read, expected: &str) -> std::io::Result<bool> {
-    let mut line = Vec::new();
-    let mut byte = [0];
+#[cfg(target_os = "windows")]
+fn answer_initial_cursor_request(output: &mut PtyOutput, writer: &mut dyn Write, expected: &str) {
+    if output
+        .wait_for_any(&["\x1b[6n", expected], SHELL_TEST_TIMEOUT)
+        .unwrap()
+        == Some(0)
+    {
+        writer.write_all(b"\x1b[1;1R").unwrap();
+        writer.flush().unwrap();
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_shell_output_flows_through_terminal_reader() {
+    use framers::typ_io::{PtyState, PtyWriter};
+
+    for (shell_path, args, no_profile) in [
+        ("cmd.exe", vec!["/c", "echo FRAME_READY"], false),
+        (
+            "pwsh.exe",
+            vec!["-Command", "Write-Output FRAME_READY"],
+            true,
+        ),
+    ] {
+        let config = Config {
+            shell: shell_path.into(),
+            shell_overridden: true,
+            shell_args: args.into_iter().map(OsString::from).collect(),
+            no_profile,
+            no_border: false,
+            config_path: None,
+        };
+        let mut session = shell::spawn(&config, 80, 24).unwrap();
+        let state = PtyState::start(session.reader, 24, 80, PtyWriter::new(session.writer));
+        wait_for_screen(&state, "FRAME_READY");
+        assert_eq!(
+            wait_for_child(&mut session.child, SHELL_TEST_TIMEOUT)
+                .unwrap()
+                .exit_code(),
+            0
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn farmers_renders_and_accepts_input_for_windows_shells() {
+    use framers::pty_io::{PtyState, PtyWriter};
+
+    for (shell_path, no_profile, command) in [
+        ("cmd.exe", false, "echo FRAME_RE^ADY\r"),
+        ("pwsh.exe", true, "Write-Output ('FRAME_' + 'READY')\r"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let mut args: Vec<OsString> = !vec![
+            "--config".into(),
+            directory.path().join("config.toml").into_os_string(),
+            "--shell".into(),
+            shell_path.into(),
+        ];
+        if no_profile {
+            args.push("--no-profile".into());
+        }
+        let config = Config {
+            shell: env!("CARGO_BIN_EXE_framers").into(),
+            shell_overridden: true,
+            shell_args: args,
+            no_profile: false,
+            no_border: false,
+            config_path: None,
+        };
+        let mut session = shell::spawn(&config, 80, 24).unwrap();
+        let mut writer = PtyWriter::new(session.writer);
+        let state = PtyState::start(session.reader, 24, 80, writer.clone());
+        wait_for_screen(&state, ">");
+        writer.write_bytes(command.as_bytes()).unwrap();
+        wait_for_screen(&state, "FRAME_READY");
+        writer.write_bytes(b"exit\r").unwrap();
+        assert_eq!(
+            wait_for_child(&mut session.child, SHELL_TEST_TIMEOUT)
+                .unwrap()
+                .exit_code(),
+            0
+        );
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn wait_for_screen(state: &framers::pty_io::PtyState, expected: &str) {
+    use framers::pty_io::PtyUpdate;
+
+    let deadline = Instant::now() + SHELL_TEST_TIMEOUT;
     loop {
-        match reader.read(&mut byte)? {
-            0 => {
-                return Ok(String::from_utf8_lossy(&line).contains(expected));
+        if state.lock().unwrap().screen().contents().contains(expected) {
+            return;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for {unexpected}");
+        match state.recv_update_timeout(remaining).unwrap() {
+            Some(PtyUpdate::Output) => {}
+            Some(PtyUpdate::Error(error)) => panic!("PTY error: {error}"),
+            Some(PtyUpdate::Eof) => {
+                assert!(
+                    state.lock().unwrap().screen().contents().contains(expected),
+                    "PTY exited before displaying {expected}"
+                );
+                return;
             }
-            _ if byte[0] == b'\n' => {
-                if String::from_utf8_lossy(&line).contains(expected) {
-                    return Ok(true);
-                }
-                line.clear();
-            }
-            _ if byte[0] != b'\r' => line.push(byte[0]),
-            _ => {}
+            None => panic!("timed out waiting for {expected}"),
         }
     }
+}
+
+struct PtyOutput {
+    updates: Receiver<io::Result<Vec<u8>>>,
+    output: Vec<u8>,
+}
+
+impl PtyOutput {
+    fn start(mut reader: Box<dyn Read + Send>) -> Self {
+        let (sender, updates) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buffer = [0; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => {
+                        let _ = sender.send(Ok(Vec::new()));
+                        break;
+                    }
+                    Ok(count) => {
+                        if sender.send(Ok(buffer[..count].to_vec())).is_err() {
+                            break;
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => {
+                        let _ = sender.send(Err(error));
+                        break;
+                    }
+                }
+            }
+        });
+        Self {
+            updates,
+            output: Vec::new(),
+        }
+    }
+
+    fn wait_for(&mut self, expected: &str, timeout: Duration) -> io::Result<bool> {
+        Ok(self.wait_for_any(&[expected], timeout)?.is_some())
+    }
+
+    fn wait_for_any(&mut self, expected: &[&str], timeout: Duration) -> io::Result<Option<usize>> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let text = String::from_utf8_lossy(&self.output);
+            if let Some(index) = expected.iter().position(|value| text.contains(value)) {
+                return Ok(Some(index));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("timed out waiting for PTY output: {expected:?}"),
+                ));
+            }
+            match self.updates.recv_timeout(remaining) {
+                Ok(Ok(bytes)) if bytes.is_empty() => return Ok(None),
+                Ok(Ok(bytes)) => self.output.extend(bytes),
+                Ok(Err(error)) => return Err(error),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        format!("timed out waiting for PTY output: {expected:?}"),
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(io::Error::other("PTY reader stopped without reporting EOF"));
+                }
+            }
+        }
+    }
+}
+
+fn wait_for_child(
+    child: &mut shell::ManagedChild,
+    timeout: Duration,
+) -> io::Result<portable_pty::ExitStatus> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            child.stop().map_err(|error| {
+                io::Error::other(format!("stopping timed-out shell: {error:#}"))
+            })?;
+            child.wait()?;
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "shell did not exit before the test deadline",
+            ));
+        }
+        thread::sleep(remaining.min(Duration::from_millis(10)));
+    }
+}
+
+#[test]
+fn pty_output_wait_is_bounded_when_output_never_arrives() {
+    struct BlockingReader(Receiver<()>);
+
+    impl Read for BlockingReader {
+        fn read(&mut self, _buffer: &mut [u8]) -> io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    let (release, blocked) = mpsc::channel();
+    let mut output = PtyOutput::start(Box::new(BlockingReader(blocked)));
+    let error = output
+        .wait_for("missing", Duration::from_millis(20))
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+
+    drop(release);
+    assert!(!output.wait_for("missing", Duration::from_secs(1)).unwrap());
 }
 
 #[cfg(unix)]

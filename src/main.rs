@@ -117,7 +117,7 @@ fn run(config: Config) -> Result<u32> {
     let mut writer = pty_io::PtyWriter::new(shell.writer);
     let master = shell.master;
     let mut child = shell.child;
-    let pty_state = pty_io::PtyState::start(reader, rows, cols);
+    let pty_state = pty_io::PtyState::start(reader, rows, cols, writer.clone());
 
     install_panic_hook();
     enable_raw_mode().context("enabling terminal raw mode")?;
@@ -148,7 +148,7 @@ fn run(config: Config) -> Result<u32> {
                     reader_finished = true;
                 }
                 pty_io::PtyUpdate::Error(message) => {
-                    return Err(anyhow::anyhow!("reading from shell PTY: {message}"));
+                    return Err(anyhow::anyhow!("shell PTY: {message}"));
                 }
             }
         }
@@ -354,7 +354,7 @@ fn finish_child_output(
             }
             Some(pty_io::PtyUpdate::Eof) | None => return Ok(()),
             Some(pty_io::PtyUpdate::Error(message)) => {
-                return Err(anyhow::anyhow!("reading from shell PTY: {message}"));
+                return Err(anyhow::anyhow!("shell PTY: {message}"));
             }
         }
     }
@@ -510,7 +510,12 @@ mod tests {
 
     #[test]
     fn child_exit_finalization_renders_pending_pty_output() {
-        let pty_state = pty_io::PtyState::start(Box::new(Cursor::new(b"final".to_vec())), 24, 80);
+        let pty_state = pty_io::PtyState::start(
+            Box::new(Cursor::new(b"final".to_vec())),
+            24,
+            80,
+            pty_io::PtyWriter::new(Box::new(io::sink())),
+        );
         let rendered = Cell::new(false);
 
         finish_child_output(
@@ -565,6 +570,7 @@ mod tests {
             }),
             24,
             80,
+            pty_io::PtyWriter::new(Box::new(io::sink())),
         );
         let rendered = Cell::new(false);
         let started = Instant::now();
@@ -596,7 +602,12 @@ mod tests {
     fn child_exit_drain_renders_marker_after_large_output_payload() {
         let mut payload = vec![b'x'; 1_100_000];
         payload.extend_from_slice(b"TAIL-MARKER");
-        let pty_state = pty_io::PtyState::start(Box::new(Cursor::new(payload)), 24, 80);
+        let pty_state = pty_io::PtyState::start(
+            Box::new(Cursor::new(payload)),
+            24,
+            80,
+            pty_io::PtyWriter::new(Box::new(io::sink())),
+        );
         let rendered_marker = Cell::new(false);
 
         finish_child_output(
