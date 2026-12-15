@@ -5,7 +5,14 @@ resources_dir="$(CDPATH= cd "$(dirname "$0")/../Resources" && pwd)"
 session_dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/framers-session.XXXXXXXX")"
 trap 'rm -rf "$session_dir"' 0
 trap 'exit 1' HUP INT TERM
-config_path="${HOME:?}/.config/framers/config.toml"
+config_path="${HOME:?}/.config/share/framers/config.toml"
+if [ ! -e "$config_path" ]; then
+    if [ -e "$HOME/.config/framers/config.toml" ]; then
+        config_path="$HOME/.config/framers/config.toml"
+    elif [ -e "$HOME/Library/Application Support/framers/config.toml" ]; then
+        config_path="$HOME/Library/Application Support/framers/config.toml"
+    fi
+fi
 previous_argument=""
 for argument do
     if [ "$previous_argument" = config ]; then
