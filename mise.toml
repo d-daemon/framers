@@ -1,9 +1,9 @@
 [tools]
-rust = { version = "1.88", components = ["clippy", "rustfmt"], mr_boxington = true }
+rust = { version = "1.100.1", components = ["clippy", "rustfmt"], mr_boxington = true }
 
 [env]
 RUST_BACKTRACE = "1"
-RUST_LOG = "debug"
+# RUST_LOG = "debug"
 
 [tasks.dev]
 description = "Run Framers"
@@ -11,17 +11,50 @@ run = [
     "cargo run"
 ]
 
+[tasks.fmt]
+description = "Check Rust formatting"
+run = "cargo fmt --all -- --check"
+
+[tasks.fmt-fix]
+description = "Format Rust source"
+run = "cargo fmt --all"
+
+[tasks.lint]
+description = "Run Clippy with warnings denied"
+run = "cargo clippy --locked -- -D warnings"
+
+[tasks.test]
+description = "Run tests"
+run = "cargo test --locked"
+
 [tasks.check]
-description = "Format, lint, and run test"
-run = [
-    "cargo fmt --check",
-    "cargo clippy -- -D warnings",
-    "cargo test"
-]
+description = "Format, lint, and run tests"
+depends = ["fmt", "lint", "test"]
 
 [tasks.build]
-description = "Build Framers locally"
-run = [
-    "cargo build --release --locked",
-    "packaging/macos/package.sh target/release/framers target 0.1.0"
-]
+description = "Build Framers in release mode"
+run = "cargo build --release --locked"
+
+[tasks.package-macos]
+description = "Package the release build as a macOS app"
+depends = ["build"]
+run = '''
+version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "framers") | .version')"
+packaging/macos/package.sh target/release/framers target "$version"
+'''
+
+[tasks.test-install-unix]
+description = "Test the Unix installer"
+run = "sh packaging/unix/test-install.sh"
+
+[tasks.test-install-macos]
+description = "Test the macOS app installer"
+run = "sh packaging/macos/test-install.sh"
+
+[tasks.test-session-macos]
+description = "Test the macOS launcher session"
+run = "sh packaging/macos/test-session.sh"
+
+[tasks.test-install-windows]
+description = "Test the Windows installer"
+run = "pwsh -File packaging/windows/test-install.ps1"

@@ -118,10 +118,13 @@ framers
 Before submitting changes, run:
 
 ```sh
-cargo fmt --check
-cargo test --locked
-cargo clippy --locked -- -D warnings
+mise run check
 ```
+
+Build a release binary with `mise run build`. On macOS, use
+`mise run package-macos` to build and package the app. Installer checks are
+available as `mise run test-install-unix`, `mise run test-install-macos`,
+and `mise run test-install-windows`.
 
 ## License
 
