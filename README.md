@@ -1,74 +1,121 @@
-# Framers - Lightweight terminal frame
-
-<!-- <p align="center">
-  <img src="images/framers-snow.png" alt="Framers Snow terminal icon" width="160">
-</p> -->
+# Framers
 
 ![Rust](https://img.shields.io/badge/Rust-orange?style=flat-square&logo=rust&logoColor=white)
 ![Platforms](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Unix-blue?style=flat-square)
 
-`Framers` is an interactive shell inside a terminal frame that keeps your
-shell's native prompt and line editor. Enjoy a lightweight render in a
-bordered viewport.
+Framers runs your shell inside a bordered terminal frame while keeping its
+native prompt and line editor.
 
-![framers screenshot 1](images/screenshot-1.png)
+![framers basic](images/screenshot-3.png)
 
-![framers screenshot 2](images/screenshot-2.png)
+## Framers with Starship
 
-## Install and run
+![framers with starship](images/screenshot-1.png)
 
-```sh
-cargo install --path . --locked
-framers
-```
+## Configuration menu
 
-Desktop bundles are available in GitHub releases for macOS and Linux. The
-macOS app opens Framers in Terminal or WezTerm and keeps its own Dock icon while
-the session is running; the terminal application retains its separate Dock
-icon. Quitting the Framers Dock app does not close the terminal session. The
-Linux bundle includes an installer for a desktop launcher that opens Framers
-in the default terminal. The Windows release executable includes the
-application icon.
+![framers with option menu](images/screenshot-2.png)
 
-To build the macOS app bundle locally:
+## Install
+
+Download the archive for your platform and architecture from the
+[latest release](https://github.com/d-daemon/framers/releases/latest).
+
+### macOS and Linux
+
+Extract the command-line archive, then install and run Framers:
 
 ```sh
-cargo build --release --locked
-packaging/macos/package.sh target/release/framers target 0.1.0
+sh install.sh
+"$HOME/.local/share/framers/framers"
 ```
 
-The app is written to `target/Framers.app`.
+Add `$HOME/.local/share/framers` to your `PATH` to run `framers` by name.
 
-## Controls
+On macOS, you can instead download the `-app.zip` archive and install the app:
 
-- **Ctrl+O** — open or close the settings menu
-- **Arrow keys**, **Enter**, and **Space** — navigate and change settings
-- **s** — save settings; **Escape** — close without saving (changes remain for this session)
-- **`Ctrl+/`**, then **`Ctrl+\`** — stop the shell and exit
+```sh
+sh install.sh
+```
 
-The mouse wheel scrolls terminal output by default. Change it to shell command
-history in the settings menu. Alternate-screen apps use the full viewport.
+Then open `~/.local/share/framers/Framers.app`. On Linux, extract the separate
+`-desktop.tar.gz` archive and run `sh install.sh` to add an application-menu
+launcher.
 
-## Options and configuration
+### Windows
+
+Extract the Windows archive, then run the installer in PowerShell:
+
+```powershell
+.\install.ps1
+```
+
+You can run `.\framers.exe` directly from the extracted folder.
+
+## Use
 
 ```text
 framers [--config PATH] [--shell PATH] [--no-profile] [--no-border] [-- SHELL_ARGS...]
 framers --gen-config [--config PATH]
 ```
 
-The default config is `~/.config/framers/config.toml`. Use `--gen-config` to
-create it, or open the settings menu with **Ctrl+O** to customize the frame,
-theme, colors, title, and scrolling behavior.
+Framers starts your default shell. Pass shell-specific arguments after `--`.
+Run `framers --help` for all options.
 
-The settings menu's **Terminal** choice selects Terminal or WezTerm for the
-macOS app bundle, and cmd or PowerShell (`pwsh`) as the shell on Windows. Save
-the choice and launch Framers again for it to take effect. On Windows,
-`framers` does not change or bypass PowerShell execution policies. macOS
-command-line launches continue to use `$SHELL` (or `/bin/zsh`).
+- **Ctrl+O** — open or close settings
+- **Arrow keys**, **Enter**, and **Space** — navigate and change settings
+- **s** — save settings; **Escape** — close without saving
+- **Ctrl+/**, then **Ctrl+\\** — stop the shell and exit
 
-## Contributing and development
+The mouse wheel scrolls terminal output by default. Change it to shell command
+history in settings. Alternate-screen apps use the full viewport.
 
-Run the checks from the repository root before submitting changes:
+## Configuration
+
+Use `--gen-config` to create the default settings file, or press **Ctrl+O** to
+customize the frame, theme, colors, title, and scrolling behavior.
+
+The **Terminal** setting selects Terminal or WezTerm for the macOS app, and
+Command Prompt or PowerShell for Windows. Restart Framers after changing it.
+
+### Apply Framers on Terminal Start
+
+<details>
+<summary>WezTerm + zsh</summary>
+
+1. Open your `wezterm.lua` configuration file
+2. Add the following line to set the default program to Framers with Zsh as the
+shell:
+
+    ```lua
+    config.default_prog = { wezterm.home_dir .. "/.local/share/framers/framers", "--shell", "/bin/zsh", "--", "-il" }
+    ```
+
+3. Save the configuration file and restart WezTerm for the changes to take effect.
+
+</details>
+
+<details>
+<summary>PowerShell 7</summary>
+
+   1. Open `PowerShell`
+   2. Enter `ctrl + ,` to open the settings menu
+   3. Under `Profiles`, select `PowerShell`
+   4. Under `Command Line`, enter `$HOME/.local/share/framers/framers.exe --shell pwsh.exe`
+   5. Save and restart PowerShell
+
+</details>
+
+## Build and contribute
+
+Install and run from source with Rust:
+
+```sh
+cargo install --path . --locked
+framers
+```
+
+Before submitting changes, run:
 
 ```sh
 cargo fmt --check
@@ -76,22 +123,6 @@ cargo test --locked
 cargo clippy --locked -- -D warnings
 ```
 
-Build a release executable with `cargo build --release --locked`. The executable
-is written to `target/release/framers` (`framers.exe` on Windows).
-
-To validate and create a source-package archive for publishing,
-run `cargo package --locked`; the archive is written to `target/package/`.
-
-## Releases
-
-Releases use `vMAJOR.MINOR.PATCH` tags that match the version in `Cargo.toml`.
-Pushing a matching tag runs release checks, publishes to crates.io, and creates
-a GitHub release with Linux x86_64, macOS x86_64/ARM64, and Windows x86_64
-binaries. The first crates.io publish must be done manually; then configure a
-crates.io Trusted Publisher for this repository's `release.yml` workflow and
-`crates.io` environment before tagging the next version.
-
 ## License
 
-Copyright (C) 2026 Armani Tran Ung. Licensed under GPL-3.0-or-later; see
-[LICENSE](./LICENSE).
+GPL-3.0-or-later; see [LICENSE](./LICENSE).
