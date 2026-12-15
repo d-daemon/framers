@@ -139,7 +139,7 @@ fn answer_initial_cursor_request(output: &mut PtyOutput, writer: &mut dyn Write,
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_shell_output_flows_through_terminal_reader() {
-    use framers::typ_io::{PtyState, PtyWriter};
+    use framers::pty_io::{PtyState, PtyWriter};
 
     for (shell_path, args, no_profile) in [
         ("cmd.exe", vec!["/c", "echo FRAME_READY"], false),
@@ -179,7 +179,7 @@ fn farmers_renders_and_accepts_input_for_windows_shells() {
         ("pwsh.exe", true, "Write-Output ('FRAME_' + 'READY')\r"),
     ] {
         let directory = tempfile::tempdir().unwrap();
-        let mut args: Vec<OsString> = !vec![
+        let mut args: Vec<OsString> = vec![
             "--config".into(),
             directory.path().join("config.toml").into_os_string(),
             "--shell".into(),
@@ -222,7 +222,7 @@ fn wait_for_screen(state: &framers::pty_io::PtyState, expected: &str) {
             return;
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        assert!(!remaining.is_zero(), "timed out waiting for {unexpected}");
+        assert!(!remaining.is_zero(), "timed out waiting for {expected}");
         match state.recv_update_timeout(remaining).unwrap() {
             Some(PtyUpdate::Output) => {}
             Some(PtyUpdate::Error(error)) => panic!("PTY error: {error}"),
