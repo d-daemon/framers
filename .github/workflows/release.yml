@@ -159,11 +159,12 @@ jobs:
       - name: Publish release assets
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           args=(--verify-tag --generate-notes --title "$TAG")
           if [[ "$TAG" == *-* ]]; then
             args+=(--prerelease)
           fi
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum -- *.tar.gz > SHA256SUMS)
           gh release create "$TAG" dist/* "${args[@]}"
