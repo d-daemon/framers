@@ -7,7 +7,7 @@ $originalHome = $HOME
 $bundle = Join-Path -Path $testRoot -ChildPath 'release bundle'
 $testHome = Join-Path -Path $testRoot -ChildPath 'user home'
 $installer = Join-Path -Path $bundle -ChildPath 'install.ps1'
-$source =- Join-Path -Path $bundle -ChildPath 'framers.exe'
+$source = Join-Path -Path $bundle -ChildPath 'framers.exe'
 $localDirectory = Join-Path -Path $testHome -ChildPath '.local'
 $sharesDirectory = Join-Path -Path $localDirectory -ChildPath 'shares'
 $installDirectory = Join-Path -Path $sharesDirectory -ChildPath 'framers'
@@ -16,7 +16,7 @@ $destination = Join-Path -Path $installDirectory -ChildPath 'framers.exe'
 try {
     New-Item -ItemType Directory -Path $testRoot | Out-Null
     New-Item -ItemType Directory -Path $bundle, $testHome | Out-Null
-    Copy-Item -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath 'install.ps1') -Desination $installer
+    Copy-Item -LiteralPath (Join-Path -Path $PSScriptRoot -ChildPath 'install.ps1') -Destination $installer
     Set-Variable -Name HOME -Value $testHome -Force
 
     Set-Content -LiteralPath $source -Value 'first release'
