@@ -327,11 +327,7 @@ pub fn default_path() -> Result<PathBuf> {
     directories::BaseDirs::new()
         .map(|dirs| {
             let config = dirs.home_dir().join(".config");
-            if cfg!(unix) {
-                config.join("shares").join("framers").join("config.toml")
-            } else {
-                config.join("framers").join("config.toml")
-            }
+            config.join("framers").join("config.toml")
         })
         .context("could not determine home directory; use --config PATH")
 }
