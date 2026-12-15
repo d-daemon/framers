@@ -1,9 +1,9 @@
 [package]
 name = "framers"
-version = "0.1.0"
+version = "0.1.1"
 description = "Interactive shell wrapper that renders VT output in a terminal frame"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.100.1"
 license = "GPL-3.0-or-later"
 readme = "README.md"
 include = [
@@ -23,7 +23,7 @@ include = [
 crossterm = "0.29"
 portable-pty = "0.9"
 ratatui = "0.30.2"
-vt100 = "0.15"
+vt100 = "0.15.2"
 anyhow = "1"
 directories = "6"
 serde = { version = "1", features = ["derive"] }
