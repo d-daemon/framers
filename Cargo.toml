@@ -12,8 +12,7 @@ include = [
     "/LICENSE",
     "/README.md",
     "/build.rs",
-    "/images/framers-icon.png",
-    "/images/framers-snow.png",
+    "/images/**",
     "/packaging/windows/framers.ico",
     "src/**",
     "tests/**",
@@ -23,7 +22,7 @@ include = [
 crossterm = "0.29"
 portable-pty = "0.9"
 ratatui = "0.30.2"
-vt100 = "0.15.2"
+vt100 = "0.18.1"
 anyhow = "1"
 directories = "6"
 serde = { version = "1", features = ["derive"] }

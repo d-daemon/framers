@@ -1,5 +1,6 @@
 use std::{
     io::{self, Write},
+    num::NonZeroU16,
     time::{Duration, Instant},
 };
 
@@ -232,7 +233,7 @@ fn run(config: Config) -> Result<u32> {
                                 if app_config.preferences.scroll_behavior
                                     == preferences::ScrollBehavior::CommandHistory
                                 {
-                                    pty_state.lock()?.set_scrollback(0);
+                                    pty_state.lock()?.screen_mut().set_scrollback(0);
                                 }
                             }
                             menu::Action::Close => menu = None,
@@ -246,7 +247,7 @@ fn run(config: Config) -> Result<u32> {
                         redraw = true;
                         continue;
                     }
-                    pty_state.lock()?.set_scrollback(0);
+                    pty_state.lock()?.screen_mut().set_scrollback(0);
                     redraw = true;
                     writer.send_key(key).context("forwarding key to shell")?;
                 }
@@ -288,8 +289,8 @@ fn run(config: Config) -> Result<u32> {
     }
 }
 
-fn handle_scroll(
-    parser: &mut vt100::Parser,
+fn handle_scroll<CB: vt100::Callbacks>(
+    parser: &mut vt100::Parser<CB>,
     direction: MouseEventKind,
     behavior: preferences::ScrollBehavior,
 ) -> Option<KeyCode> {
@@ -303,7 +304,7 @@ fn handle_scroll(
         return Some(if up { KeyCode::Up } else { KeyCode::Down });
     }
     let offset = parser.screen().scrollback();
-    parser.set_scrollback(if up {
+    parser.screen_mut().set_scrollback(if up {
         offset.saturating_add(3)
     } else {
         offset.saturating_sub(3)
@@ -317,10 +318,12 @@ fn resize_pty(
     cols: u16,
     rows: u16,
 ) -> Result<()> {
+    let rows = NonZeroU16::new(rows).unwrap_or(NonZeroU16::MIN);
+    let cols = NonZeroU16::new(cols).unwrap_or(NonZeroU16::MIN);
     let mut parser = pty_state.lock().context("locking PTY parser for resize")?;
     master.resize(PtySize {
-        rows,
-        cols,
+        rows: rows.get(),
+        cols: cols.get(),
         pixel_width: 0,
         pixel_height: 0,
     })?;
@@ -423,8 +426,15 @@ mod tests {
     use std::{
         cell::Cell,
         io::{self, Cursor, Read},
+        num::NonZeroU16,
         sync::mpsc,
     };
+
+    fn new_parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+        let rows = NonZeroU16::new(rows).unwrap_or(NonZeroU16::MIN);
+        let cols = NonZeroU16::new(cols).unwrap_or(NonZeroU16::MIN);
+        vt100::Parser::new(rows, cols, scrollback)
+    }
 
     #[test]
     fn windows_terminal_choices_resolve_to_the_selected_shell() {
@@ -445,7 +455,7 @@ mod tests {
 
     #[test]
     fn wheel_scrolls_output_and_clamps_at_both_ends() {
-        let mut parser = vt100::Parser::new(3, 20, 100);
+        let mut parser = new_parser(3, 20, 100);
         parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive");
         assert_eq!(
             handle_scroll(
@@ -473,8 +483,33 @@ mod tests {
     }
 
     #[test]
+    fn wheel_scrolls_beyond_viewport_and_back() {
+        let mut parser = new_parser(3, 20, 100);
+        parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight");
+
+        for expected in [3, 5] {
+            handle_scroll(
+                &mut parser,
+                MouseEventKind::ScrollUp,
+                preferences::ScrollBehavior::TerminalScrollback,
+            );
+            assert_eq!(parser.screen().scrollback(), expected);
+            let _ = parser.screen().contents();
+        }
+        assert!(parser.screen().contents().starts_with("one"));
+
+        handle_scroll(
+            &mut parser,
+            MouseEventKind::ScrollDown,
+            preferences::ScrollBehavior::TerminalScrollback,
+        );
+        assert_eq!(parser.screen().scrollback(), 2);
+        assert!(parser.screen().contents().starts_with("four"));
+    }
+
+    #[test]
     fn wheel_sends_history_keys_and_preserves_alternate_screen_navigation() {
-        let mut parser = vt100::Parser::new(3, 20, 100);
+        let mut parser = new_parser(3, 20, 100);
         for (direction, expected) in [
             (MouseEventKind::ScrollUp, KeyCode::Up),
             (MouseEventKind::ScrollDown, KeyCode::Down),

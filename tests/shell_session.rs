@@ -412,7 +412,11 @@ fn mouse_wheel_scrolls_output_then_forwards_history_after_menu_change() {
             }
         }
     });
-    let mut screen = vt100::Parser::new(12, 80, 0);
+    let mut screen = vt100::Parser::new(
+        std::num::NonZeroU16::new(12).unwrap(),
+        std::num::NonZeroU16::new(80).unwrap(),
+        0,
+    );
     let mut wait_for = |expected: &str| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while !screen.screen().contents().contains(expected) {
