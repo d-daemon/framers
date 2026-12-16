@@ -12,8 +12,19 @@ use vt100::Parser;
 
 const SCROLLBACK_LINES: usize = 10_000;
 
+#[derive(Default)]
+pub struct ParserCallbacks {
+    title: String,
+}
+
+impl vt100::Callbacks for ParserCallbacks {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = String::from_utf8_lossy(title).into_owned();
+    }
+}
+
 pub struct PtyState {
-    parser: Arc<Mutex<Parser>>,
+    parser: Arc<Mutex<Parser<ParserCallbacks>>>,
     notifications: Receiver<PtyUpdate>,
     working_directory: Arc<Mutex<Option<String>>>,
 }
@@ -32,7 +43,12 @@ impl PtyState {
         cols: u16,
         mut writer: PtyWriter,
     ) -> Self {
-        let parser = Arc::new(Mutex::new(Parser::new(rows, cols, SCROLLBACK_LINES)));
+        let parser = Arc::new(Mutex::new(Parser::new_with_callbacks(
+            rows,
+            cols,
+            SCROLLBACK_LINES,
+            ParserCallbacks::default(),
+        )));
         let (sender, notifications) = mpsc::sync_channel(2);
         let thread_parser = Arc::clone(&parser);
         let working_directory = Arc::new(Mutex::new(None));
@@ -159,14 +175,14 @@ impl PtyState {
         }
     }
 
-    pub fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, Parser>> {
+    pub fn lock(&self) -> io::Result<std::sync::MutexGuard<'_, Parser<ParserCallbacks>>> {
         self.parser
             .lock()
             .map_err(|error| io::Error::other(format!("PTY parser mutex was poisoned: {error}")))
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
-        self.lock()?.set_size(rows, cols);
+        self.lock()?.screen_mut().set_size(rows, cols);
         Ok(())
     }
 
@@ -795,7 +811,7 @@ mod tests {
         let parser = state.lock().unwrap();
         let screen = parser.screen();
         assert!(screen.alternate_screen());
-        assert_eq!(screen.title(), "status");
+        assert_eq!(parser.callbacks().title, "status");
         assert_eq!(screen.cell(0, 0).unwrap().contents(), "T");
         assert_eq!(screen.cell(2, 4).unwrap().contents(), "P");
         assert_eq!(screen.cell(4, 0).unwrap().contents(), "B");

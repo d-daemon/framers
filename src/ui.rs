@@ -234,7 +234,7 @@ impl Widget for VtRegion<'_> {
                     let target = &mut buffer[(area.x + x, area.y + y)];
                     target.reset();
                     target
-                        .set_symbol(if contents.is_empty() { " " } else { &contents })
+                        .set_symbol(if contents.is_empty() { " " } else { contents })
                         .set_style(style);
                 } else {
                     let target = &mut buffer[(area.x + x, area.y + y)];
@@ -344,7 +344,7 @@ mod tests {
         let mut terminal = Terminal::new(backend).unwrap();
         let mut parser = vt100::Parser::new(4, 10, 100);
         parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
-        parser.set_scrollback(2);
+        parser.screen_mut().set_scrollback(2);
         terminal
             .draw(|frame| render(frame, parser.screen(), &AppConfig::default()))
             .unwrap();
@@ -352,6 +352,30 @@ mod tests {
         let buffer = backend.buffer();
         assert_eq!(buffer[(1, 1)].symbol(), "o");
         assert_eq!(buffer[(1, 4)].symbol(), "f");
+    }
+
+    #[test]
+    fn deep_scrollback_renders_after_viewport_resize() {
+        let backend = TestBackend::new(12, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let mut parser = vt100::Parser::new(4, 10, 100);
+        parser.process(
+            b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten",
+        );
+        parser.screen_mut().set_scrollback(6);
+
+        terminal
+            .draw(|frame| render(frame, parser.screen(), &AppConfig::default()))
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), "o");
+        assert_eq!(terminal.backend().buffer()[(1, 4)].symbol(), "f");
+
+        parser.screen_mut().set_size(2, 10);
+        terminal
+            .draw(|frame| render(frame, parser.screen(), &AppConfig::default()))
+            .unwrap();
+        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), "o");
+        assert_eq!(terminal.backend().buffer()[(1, 2)].symbol(), "t");
     }
 
     #[test]
