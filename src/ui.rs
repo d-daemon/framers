@@ -64,8 +64,9 @@ pub fn render(frame: &mut Frame<'_>, screen: &Screen, config: &AppConfig) {
         return;
     }
 
-    let prompt_rows = pinned_area_height.min(screen.size().0);
-    let prompt_start = screen.size().0.saturating_sub(prompt_rows);
+    let screen_rows = screen.size().0.get();
+    let prompt_rows = pinned_area_height.min(screen_rows);
+    let prompt_start = screen_rows.saturating_sub(prompt_rows);
     let body_height = prompt_start.min(inner.height.saturating_sub(pinned_area_height));
     let body = Rect::new(inner.x, inner.y, inner.width, body_height);
     let bottom = Rect::new(
@@ -264,11 +265,16 @@ mod tests {
     use crate::config::compute_inner_size;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn new_parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+        let (rows, cols) = crate::pty_io::vt100_dimensions(rows, cols);
+        vt100::Parser::new(rows, cols, scrollback)
+    }
+
     #[test]
     fn border_and_wide_character_remain_inside_frame() {
         let backend = TestBackend::new(20, 10);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(6, 18, 100);
+        let mut parser = new_parser(6, 18, 100);
         parser.process("中".as_bytes());
 
         terminal
@@ -287,7 +293,7 @@ mod tests {
     fn renders_custom_border_rgb_and_plain_text() {
         let backend = TestBackend::new(30, 12);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(8, 28, 100);
+        let mut parser = new_parser(8, 28, 100);
         parser.process(b"plain ");
         parser.process(b"\x1b[38;2;12;34;56mRGB");
         let mut config = AppConfig::default();
@@ -319,7 +325,7 @@ mod tests {
         let backend = TestBackend::new(120, 40);
         let mut terminal = Terminal::new(backend).unwrap();
         let (cols, rows) = compute_inner_size(120, 40);
-        let mut parser = vt100::Parser::new(rows, cols, 100);
+        let mut parser = new_parser(rows, cols, 100);
         for row in 0..rows {
             let marker = if row < rows - 3 { 'b' } else { 'p' };
             parser.process(format!("\x1b[{};1H{marker}", row + 1).as_bytes());
@@ -342,7 +348,7 @@ mod tests {
     fn scrollback_uses_the_entire_viewport() {
         let backend = TestBackend::new(12, 6);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(4, 10, 100);
+        let mut parser = new_parser(4, 10, 100);
         parser.process(b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix");
         parser.screen_mut().set_scrollback(2);
         terminal
@@ -355,10 +361,10 @@ mod tests {
     }
 
     #[test]
-    fn deep_scrollback_renders_after_viewport_resize() {
+    fn resizing_scrollback_returns_to_the_live_screen() {
         let backend = TestBackend::new(12, 6);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(4, 10, 100);
+        let mut parser = new_parser(4, 10, 100);
         parser.process(
             b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten",
         );
@@ -370,19 +376,23 @@ mod tests {
         assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), "o");
         assert_eq!(terminal.backend().buffer()[(1, 4)].symbol(), "f");
 
-        parser.screen_mut().set_size(2, 10);
+        let (rows, cols) = crate::pty_io::vt100_dimensions(2, 10);
+        parser.set_size(rows, cols);
+        assert_eq!(parser.screen().scrollback(), 0);
+        let live_rows =
+            [0, 1].map(|row| parser.screen().cell(row, 0).unwrap().contents().to_owned());
         terminal
             .draw(|frame| render(frame, parser.screen(), &AppConfig::default()))
             .unwrap();
-        assert_eq!(terminal.backend().buffer()[(1, 1)].symbol(), "o");
-        assert_eq!(terminal.backend().buffer()[(1, 2)].symbol(), "t");
+        assert_eq!(terminal.backend().buffer()[(1, 2)].symbol(), live_rows[0]);
+        assert_eq!(terminal.backend().buffer()[(1, 3)].symbol(), live_rows[1]);
     }
 
     #[test]
     fn alternate_screen_uses_full_area_without_border_or_pinned_rows() {
         let backend = TestBackend::new(30, 12);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(12, 30, 100);
+        let mut parser = new_parser(12, 30, 100);
         parser.process(b"\x1b[?1049hfullscreen");
 
         terminal
@@ -402,7 +412,7 @@ mod tests {
     fn no_border_uses_full_area_for_normal_shell_content() {
         let backend = TestBackend::new(30, 12);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(12, 30, 100);
+        let mut parser = new_parser(12, 30, 100);
         parser.process(b"shell");
         let config = AppConfig {
             show_border: false,
@@ -423,7 +433,7 @@ mod tests {
         use crate::preferences::{Alignment, Border, HexColor, Preferences, Theme};
         let backend = TestBackend::new(20, 10);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(6, 14, 0);
+        let mut parser = new_parser(6, 14, 0);
         parser.process(b"x\x1b[31my");
         let prefs = Preferences {
             border: Border::Rounded,
@@ -461,7 +471,7 @@ mod tests {
         use crate::preferences::{HexColor, Preferences};
         let backend = TestBackend::new(12, 8);
         let mut terminal = Terminal::new(backend).unwrap();
-        let mut parser = vt100::Parser::new(6, 10, 0);
+        let mut parser = new_parser(6, 10, 0);
         parser.process(b"\x1b[?1049hX");
         let config = AppConfig {
             focused: false,

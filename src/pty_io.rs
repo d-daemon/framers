@@ -1,16 +1,26 @@
-use std::io::{self, Read, Write};
 use std::sync::{
     Arc, Mutex,
     mpsc::{self, Receiver, SyncSender, TrySendError},
 };
 use std::thread;
 use std::time::Duration;
+use std::{
+    io::{self, Read, Write},
+    num::NonZeroU16,
+};
 
 use crate::config::ExitChord;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use vt100::Parser;
 
 const SCROLLBACK_LINES: usize = 10_000;
+
+pub(crate) fn vt100_dimensions(rows: u16, cols: u16) -> (NonZeroU16, NonZeroU16) {
+    (
+        NonZeroU16::new(rows).unwrap_or(NonZeroU16::MIN),
+        NonZeroU16::new(cols).unwrap_or(NonZeroU16::MIN),
+    )
+}
 
 #[derive(Default)]
 pub struct ParserCallbacks {
@@ -43,6 +53,7 @@ impl PtyState {
         cols: u16,
         mut writer: PtyWriter,
     ) -> Self {
+        let (rows, cols) = vt100_dimensions(rows, cols);
         let parser = Arc::new(Mutex::new(Parser::new_with_callbacks(
             rows,
             cols,
@@ -182,7 +193,8 @@ impl PtyState {
     }
 
     pub fn resize(&self, rows: u16, cols: u16) -> io::Result<()> {
-        self.lock()?.screen_mut().set_size(rows, cols);
+        let (rows, cols) = vt100_dimensions(rows, cols);
+        self.lock()?.set_size(rows, cols);
         Ok(())
     }
 
@@ -614,6 +626,11 @@ mod tests {
         }
     }
 
+    fn new_parser(rows: u16, cols: u16, scrollback: usize) -> vt100::Parser {
+        let (rows, cols) = vt100_dimensions(rows, cols);
+        vt100::Parser::new(rows, cols, scrollback)
+    }
+
     fn sink_writer() -> PtyWriter {
         PtyWriter::new(Box::new(io::sink()))
     }
@@ -680,7 +697,7 @@ mod tests {
 
     #[test]
     fn parser_handles_split_utf8_alternate_screen_and_colors() {
-        let mut parser = vt100::Parser::new(24, 80, 100);
+        let mut parser = new_parser(24, 80, 100);
         parser.process("中".as_bytes());
         parser.process(b"\x1b[?1049h");
         assert!(parser.screen().alternate_screen());
@@ -688,7 +705,7 @@ mod tests {
         parser.process(b"\x1b[?1049l");
         assert!(!parser.screen().alternate_screen());
 
-        let mut parser = vt100::Parser::new(24, 80, 100);
+        let mut parser = new_parser(24, 80, 100);
         let bytes = "😀".as_bytes();
         parser.process(&bytes[..1]);
         parser.process(&bytes[1..]);
@@ -702,7 +719,7 @@ mod tests {
 
     #[test]
     fn parser_tracks_indexed_truecolor_and_plain_styles() {
-        let mut parser = vt100::Parser::new(24, 80, 100);
+        let mut parser = new_parser(24, 80, 100);
         parser.process(b"\x1b[31mred\x1b[38;5;42mindexed\x1b[38;2;12;34;56mRGB\x1b[0mplain");
         assert_eq!(
             parser.screen().cell(0, 0).unwrap().fgcolor(),
@@ -726,7 +743,8 @@ mod tests {
         thread::sleep(Duration::from_millis(20));
         state.resize(10, 40).unwrap();
         let parser = state.lock().unwrap();
-        assert_eq!(parser.screen().size(), (10, 40));
+        let (rows, cols) = parser.screen().size();
+        assert_eq!((rows.get(), cols.get()), (10, 40));
     }
 
     #[test]
